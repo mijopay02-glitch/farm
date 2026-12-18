@@ -7,14 +7,16 @@
     ['START','Start','Enter'],['SELECT','Select','ShiftRight'],['L','L','CtrlLeft'],['R','R','Num0'],['HOME','Home','']
   ];
   var ANALOG_KEYS = { up: 'KeyD', down: 'Space', left: '', right: '' };
-  var DEFAULTS = { addr: '', layout: 'standard', size: 100, dead: 0.15, sens: 1, vib: true, demo: false, keys: {}, analog: ANALOG_KEYS };
+  var DEFAULTS = { addr: '', layout: 'standard', size: 100, ssize: 100, dead: 0.12, sens: 1, vib: true, float: true, demo: false, keys: {}, analog: ANALOG_KEYS };
   BUTTONS.forEach(function (b) { DEFAULTS.keys[b[0]] = b[2]; });
+  var SEND_GAP = 8;            // ms mini entre deux messages joystick (~125 Hz)
+  var TRAVEL = 0.31;           // course du doigt pour 100 % = 31 % du diamètre de l'anneau
 
   var $ = function (id) { return document.getElementById(id); };
   var cfg = load();
   var ws = null, wantConn = false, retry = 0, retryT = null, openT = null, pingT = null;
   var pressed = {};            // id -> pointerId
-  var stickVal = { x: 0, y: 0 }, lastSent = { x: 0, y: 0 }, stickPid = null;
+  var tracks = {};             // pointerId -> {cluster, ids[]}
 
   function load() {
     var c = JSON.parse(JSON.stringify(DEFAULTS));
@@ -25,12 +27,11 @@
     return c;
   }
   function save() { try { localStorage.setItem('pspPad', JSON.stringify(cfg)); } catch (e) {} }
+  function setU() { document.documentElement.style.setProperty('--u', (window.innerHeight / 100) + 'px'); }
 
   /* ---------- état et journal ---------- */
   function setStatus(kind, text) { $('dot').className = kind; $('stxt').textContent = text; }
-  function log(t) {
-    var l = $('log'); l.textContent = t;
-  }
+  function log(t) { $('log').textContent = t; }
   function refreshStatus() {
     if (cfg.demo) return setStatus('demo', 'Mode démo : rien n’est envoyé');
     if (ws && ws.readyState === 1) return setStatus('ok', 'Connecté au Chromebook');
@@ -39,7 +40,7 @@
   }
   function say(m) { $('msg').textContent = m || ''; }
 
-  /* ---------- envoi ---------- */
+  /* ---------- envoi (protocole inchangé) ---------- */
   function send(obj) {
     obj.t = Date.now();
     if (cfg.demo) { log('démo → ' + JSON.stringify(obj)); return true; }
@@ -49,24 +50,31 @@
   }
 
   /* ---------- boutons ---------- */
-  function buzz() { if (cfg.vib && navigator.vibrate) { try { navigator.vibrate(12); } catch (e) {} } }
+  function buzz() { if (cfg.vib && navigator.vibrate) { try { navigator.vibrate(10); } catch (e) {} } }
+  function mark(id, on) {
+    var n = document.querySelectorAll('[data-btn="' + id + '"]');
+    for (var i = 0; i < n.length; i++) n[i].classList[on ? 'add' : 'remove']('down');
+  }
   function press(id, pid) {
-    if (pressed[id] != null) return;
-    pressed[id] = pid; buzz();
-    document.querySelectorAll('[data-btn="' + id + '"]').forEach(function (e) { e.classList.add('down'); });
+    if (pressed[id] != null) return false;
+    pressed[id] = pid; buzz(); mark(id, true);
     send({ type: 'PRESS', button: id, key: cfg.keys[id] || '' });
+    return true;
   }
   function release(id) {
     if (pressed[id] == null) return;
-    delete pressed[id];
-    document.querySelectorAll('[data-btn="' + id + '"]').forEach(function (e) { e.classList.remove('down'); });
+    delete pressed[id]; mark(id, false);
     send({ type: 'RELEASE', button: id, key: cfg.keys[id] || '' });
   }
   function releaseAll() {
     Object.keys(pressed).forEach(release);
-    if (stickPid != null) { stickPid = null; setStick(0, 0); }
+    tracks = {};
+    stickEnd(true);
   }
-  document.querySelectorAll('.pad').forEach(function (el) {
+
+  // Boutons simples : L, R, Select, Start
+  Array.prototype.forEach.call(document.querySelectorAll('.pad'), function (el) {
+    if (el.parentNode.getAttribute('data-cluster')) return;
     var id = el.getAttribute('data-btn');
     el.addEventListener('pointerdown', function (e) {
       e.preventDefault();
@@ -79,43 +87,111 @@
     el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   });
 
-  /* ---------- joystick ---------- */
-  var stick = $('stick'), knob = $('knob');
-  function setStick(x, y) {
-    stickVal.x = x; stickVal.y = y;
-    var r = stick.clientWidth * 0.27;
-    knob.style.transform = 'translate(' + (x * r) + 'px,' + (y * r) + 'px)';
-    if (!sendQueued) { sendQueued = true; requestAnimationFrame(flushStick); }
+  // Croix directionnelle et boutons ○✕□△ : un doigt peut glisser d'un bouton à l'autre
+  function resolveDpad(el, e) {
+    var b = el.getBoundingClientRect(), hw = b.width / 2;
+    var dx = (e.clientX - (b.left + hw)) / hw, dy = (e.clientY - (b.top + b.height / 2)) / hw;
+    if (Math.sqrt(dx * dx + dy * dy) < 0.16) return [];
+    var ax = Math.abs(dx), ay = Math.abs(dy), r = [];
+    if (ay >= ax * 0.45) r.push(dy < 0 ? 'UP' : 'DOWN');
+    if (ax >= ay * 0.45) r.push(dx < 0 ? 'LEFT' : 'RIGHT');
+    return r;
   }
-  var sendQueued = false;
-  function flushStick() {
-    sendQueued = false;
-    var x = Math.round(stickVal.x * 100) / 100, y = Math.round(stickVal.y * 100) / 100;
-    if (x === lastSent.x && y === lastSent.y) return;
-    lastSent = { x: x, y: y };
+  function resolveFaces(el, e) {
+    var btns = el.children, best = null, bd = 1e9, reach = 0;
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i].getBoundingClientRect(), cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+      var d = Math.sqrt((e.clientX - cx) * (e.clientX - cx) + (e.clientY - cy) * (e.clientY - cy));
+      reach = b.width * 0.8;
+      if (d < bd) { bd = d; best = btns[i]; }
+    }
+    return best && bd < reach ? [best.getAttribute('data-btn')] : [];
+  }
+  function bindCluster(el, resolver) {
+    function update(e) {
+      var t = tracks[e.pointerId]; if (!t) return;
+      var now = resolver(el, e), keep = [];
+      t.ids.forEach(function (id) { if (now.indexOf(id) < 0) release(id); else keep.push(id); });
+      now.forEach(function (id) { if (keep.indexOf(id) < 0 && press(id, e.pointerId)) keep.push(id); });
+      t.ids = keep;
+    }
+    function end(e) {
+      var t = tracks[e.pointerId]; if (!t || t.el !== el) return;
+      t.ids.forEach(release); delete tracks[e.pointerId];
+    }
+    el.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      try { el.setPointerCapture(e.pointerId); } catch (x) {}
+      tracks[e.pointerId] = { el: el, ids: [] }; update(e);
+    });
+    el.addEventListener('pointermove', update);
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (ev) { el.addEventListener(ev, end); });
+    el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  }
+  bindCluster($('dpad'), resolveDpad);
+  bindCluster($('faces'), resolveFaces);
+
+  /* ---------- joystick ---------- */
+  var zone = $('stickZone'), ring = $('stick'), knob = $('knob');
+  var sp = null;                       // {pid, ox, oy, T}
+  var lastSent = { x: 0, y: 0 }, lastT = 0, pend = null, pendT = null;
+
+  function placeRing(cx, cy) {
+    var w = ring.offsetWidth;
+    ring.style.left = (cx - w / 2) + 'px'; ring.style.top = (cy - w / 2) + 'px';
+  }
+  function homeRing() { placeRing(zone.clientWidth / 2, zone.clientHeight / 2); }
+  function r2(v) { return (v < 0 ? -1 : 1) * Math.round(Math.abs(v) * 100) / 100; }
+
+  function emit(x, y, force) {
+    x = r2(x); y = r2(y);
+    if (x === lastSent.x && y === lastSent.y) { pend = null; return; }
+    var now = Date.now();
+    if (!force && now - lastT < SEND_GAP) {
+      pend = { x: x, y: y };
+      if (!pendT) pendT = setTimeout(function () { pendT = null; if (pend) { var p = pend; pend = null; emit(p.x, p.y, true); } }, SEND_GAP - (now - lastT));
+      return;
+    }
+    if (pendT) { clearTimeout(pendT); pendT = null; } pend = null;
+    lastT = now; lastSent = { x: x, y: y };
     send({ type: 'ANALOG', x: x, y: y, keys: cfg.analog });
   }
-  function moveStick(e) {
-    var b = stick.getBoundingClientRect();
-    var rad = b.width / 2;
-    var dx = (e.clientX - (b.left + rad)) / rad, dy = (e.clientY - (b.top + rad)) / rad;
-    var len = Math.sqrt(dx * dx + dy * dy);
-    if (len > 1) { dx /= len; dy /= len; len = 1; }
-    if (len < cfg.dead) return setStick(0, 0);
-    var k = Math.min(1, ((len - cfg.dead) / (1 - cfg.dead)) * cfg.sens) / len;
-    setStick(Math.max(-1, Math.min(1, dx * k)), Math.max(-1, Math.min(1, dy * k)));
+  function stickMove(e) {
+    var dx = (e.clientX - sp.ox) / sp.T, dy = (e.clientY - sp.oy) / sp.T;
+    var len = Math.sqrt(dx * dx + dy * dy), L = Math.min(1, len);
+    var ux = len > 0 ? dx / len : 0, uy = len > 0 ? dy / len : 0;
+    knob.style.transform = 'translate(' + (ux * L * sp.T) + 'px,' + (uy * L * sp.T) + 'px)';   // le bouton suit le doigt 1:1
+    var m = 0;
+    if (L > cfg.dead) m = Math.min(1, ((L - cfg.dead) / (1 - cfg.dead)) * cfg.sens);
+    emit(ux * m, uy * m, false);                                                                // même calcul dans toutes les directions
   }
-  stick.addEventListener('pointerdown', function (e) {
-    e.preventDefault(); stickPid = e.pointerId;
-    try { stick.setPointerCapture(e.pointerId); } catch (x) {}
-    buzz(); moveStick(e);
+  function stickEnd(force) {
+    if (!sp && !force) return;
+    sp = null; ring.classList.remove('on');
+    knob.classList.add('ease'); knob.style.transform = 'translate(0,0)';
+    if (cfg.float) { ring.classList.add('ease'); homeRing(); }
+    emit(0, 0, true);
+  }
+  zone.addEventListener('pointerdown', function (e) {
+    if (sp) return;
+    e.preventDefault();
+    try { zone.setPointerCapture(e.pointerId); } catch (x) {}
+    var zr = zone.getBoundingClientRect(), w = ring.offsetWidth, h = w / 2, ox, oy;
+    if (cfg.float) {
+      ox = Math.max(zr.left + h, Math.min(zr.right - h, e.clientX)); oy = Math.max(zr.top + h, Math.min(zr.bottom - h, e.clientY));
+      ring.classList.remove('ease'); placeRing(ox - zr.left, oy - zr.top);
+    } else { var rr = ring.getBoundingClientRect(); ox = rr.left + h; oy = rr.top + h; }
+    sp = { pid: e.pointerId, ox: ox, oy: oy, T: w * TRAVEL };
+    knob.classList.remove('ease'); ring.classList.add('on'); buzz(); stickMove(e);
   });
-  stick.addEventListener('pointermove', function (e) { if (e.pointerId === stickPid) moveStick(e); });
-  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (ev) {
-    stick.addEventListener(ev, function (e) { if (e.pointerId === stickPid || ev === 'lostpointercapture') { stickPid = null; setStick(0, 0); } });
+  // écoute au niveau de la fenêtre : aucun mouvement rapide ne se perd
+  window.addEventListener('pointermove', function (e) { if (sp && e.pointerId === sp.pid) stickMove(e); });
+  ['pointerup', 'pointercancel'].forEach(function (ev) {
+    window.addEventListener(ev, function (e) { if (sp && e.pointerId === sp.pid) stickEnd(); });
   });
+  zone.addEventListener('lostpointercapture', function (e) { if (sp && e.pointerId === sp.pid) stickEnd(); });
 
-  /* ---------- connexion WebSocket ---------- */
+  /* ---------- connexion WebSocket (inchangée) ---------- */
   function url() {
     var a = (cfg.addr || '').trim().replace(/^wss?:\/\//, '');
     if (!a) return null;
@@ -137,6 +213,7 @@
     }, 4000);
     sock.onopen = function () {
       clearTimeout(openT); retry = 0; say('');
+      lastSent = { x: 0, y: 0 };
       send({ type: 'HELLO', client: 'universal-web-gamepad', version: VERSION });
       pingT = setInterval(function () { if (sock.readyState === 1) sock.send(JSON.stringify({ type: 'PING', t: Date.now() })); }, 1000);
       refreshStatus();
@@ -163,28 +240,30 @@
   /* ---------- réglages ---------- */
   function applyCfg() {
     document.body.classList.toggle('inverse', cfg.layout === 'inverse');
-    document.documentElement.style.setProperty('--size', cfg.size);
-    $('layout').value = cfg.layout; $('size').value = cfg.size; $('dead').value = cfg.dead; $('sens').value = cfg.sens;
-    $('oSize').textContent = cfg.size + ' %'; $('oDead').textContent = cfg.dead; $('oSens').textContent = cfg.sens;
-    $('vib').checked = !!cfg.vib; $('demo').checked = !!cfg.demo; $('addr').value = cfg.addr;
+    var s = document.documentElement.style;
+    s.setProperty('--size', cfg.size); s.setProperty('--ssize', cfg.ssize);
+    $('layout').value = cfg.layout; $('size').value = cfg.size; $('ssize').value = cfg.ssize; $('dead').value = cfg.dead; $('sens').value = cfg.sens;
+    $('oSize').textContent = cfg.size + ' %'; $('oSsz').textContent = cfg.ssize + ' %'; $('oDead').textContent = cfg.dead; $('oSens').textContent = cfg.sens;
+    $('vib').checked = !!cfg.vib; $('float').checked = !!cfg.float; $('demo').checked = !!cfg.demo; $('addr').value = cfg.addr;
+    ring.classList.remove('ease'); homeRing();
     refreshStatus();
   }
   function buildKeys() {
     var box = $('keys'); box.innerHTML = '';
-    var rows = BUTTONS.map(function (b) { return ['k:' + b[0], b[1], cfg.keys[b[0]], b[0]]; });
+    var rows = BUTTONS.map(function (b) { return [b[1], cfg.keys[b[0]], b[0]]; });
     [['up', 'Joy haut'], ['down', 'Joy bas'], ['left', 'Joy gauche'], ['right', 'Joy droite']].forEach(function (a) {
-      rows.push(['a:' + a[0], a[1], cfg.analog[a[0]], null, a[0]]);
+      rows.push([a[1], cfg.analog[a[0]], null, a[0]]);
     });
     rows.forEach(function (r) {
       var d = document.createElement('div'); d.className = 'krow';
-      d.innerHTML = '<span>' + r[1] + '</span><input type="text" autocapitalize="off" autocorrect="off"><button type="button">Tester</button>';
-      var inp = d.querySelector('input'); inp.value = r[2] || '';
+      d.innerHTML = '<span>' + r[0] + '</span><input type="text" autocapitalize="off" autocorrect="off"><button type="button">Tester</button>';
+      var inp = d.querySelector('input'); inp.value = r[1] || '';
       inp.addEventListener('input', function () {
-        if (r[3]) cfg.keys[r[3]] = inp.value.trim(); else cfg.analog[r[4]] = inp.value.trim(); save();
+        if (r[2]) cfg.keys[r[2]] = inp.value.trim(); else cfg.analog[r[3]] = inp.value.trim(); save();
       });
       d.querySelector('button').addEventListener('click', function () {
-        if (r[3]) { send({ type: 'PRESS', button: r[3], key: inp.value.trim() }); setTimeout(function () { send({ type: 'RELEASE', button: r[3], key: inp.value.trim() }); }, 150); }
-        else { send({ type: 'ANALOG', x: 0, y: 0, keys: cfg.analog, test: r[4] }); log('Test joystick : ' + r[4] + ' = ' + inp.value); }
+        if (r[2]) { send({ type: 'PRESS', button: r[2], key: inp.value.trim() }); setTimeout(function () { send({ type: 'RELEASE', button: r[2], key: inp.value.trim() }); }, 150); }
+        else { send({ type: 'ANALOG', x: 0, y: 0, keys: cfg.analog, test: r[3] }); log('Test joystick : ' + r[3] + ' = ' + inp.value); }
       });
       box.appendChild(d);
     });
@@ -192,18 +271,20 @@
   function bind(id, key, num) {
     $(id).addEventListener('input', function () { cfg[key] = num ? parseFloat(this.value) : this.value; save(); applyCfg(); });
   }
-  bind('layout', 'layout'); bind('size', 'size', 1); bind('dead', 'dead', 1); bind('sens', 'sens', 1);
+  bind('layout', 'layout'); bind('size', 'size', 1); bind('ssize', 'ssize', 1); bind('dead', 'dead', 1); bind('sens', 'sens', 1);
   $('vib').addEventListener('change', function () { cfg.vib = this.checked; save(); });
+  $('float').addEventListener('change', function () { cfg.float = this.checked; save(); applyCfg(); });
   $('demo').addEventListener('change', function () {
     cfg.demo = this.checked; save();
-    if (cfg.demo) { disconnect(); } applyCfg();
+    if (cfg.demo) disconnect();
+    applyCfg();
   });
   $('addr').addEventListener('input', function () { cfg.addr = this.value.trim(); save(); });
-  $('bGo').addEventListener('click', function () { connect(); });
+  $('bGo').addEventListener('click', connect);
   $('bStop').addEventListener('click', disconnect);
   $('bConn').addEventListener('click', function () { $('panel').hidden = false; });
   $('bSet').addEventListener('click', function () { $('panel').hidden = false; });
-  $('bClose').addEventListener('click', function () { $('panel').hidden = true; });
+  $('bClose').addEventListener('click', function () { $('panel').hidden = true; applyCfg(); });
   $('bReset').addEventListener('click', function () {
     cfg.keys = JSON.parse(JSON.stringify(DEFAULTS.keys)); cfg.analog = JSON.parse(JSON.stringify(ANALOG_KEYS)); save(); buildKeys();
   });
@@ -218,8 +299,9 @@
   document.addEventListener('visibilitychange', function () { if (document.hidden) releaseAll(); });
   window.addEventListener('blur', releaseAll);
   window.addEventListener('pagehide', releaseAll);
+  window.addEventListener('resize', function () { setU(); if (!sp) { ring.classList.remove('ease'); homeRing(); } });
+  window.addEventListener('orientationchange', function () { setTimeout(function () { setU(); homeRing(); }, 250); });
   document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
 
-  applyCfg(); buildKeys();
-  if (cfg.addr && !cfg.demo) { /* pas de connexion automatique au lancement : l’utilisateur appuie sur Connexion */ }
+  setU(); applyCfg(); buildKeys();
 })();
