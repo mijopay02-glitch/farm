@@ -16,14 +16,16 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
 .pad::before{content:"";position:absolute;inset:-6px}
 .pad.down{transform:translateY(3px) scale(.96);box-shadow:0 1px 0 #0a0d12,0 0 18px rgba(var(--glow),.45);background:#33415c}
 .shoulder{width:calc(var(--u)*30*var(--size)/100);max-width:24vw;height:calc(var(--u)*11*var(--size)/100);min-height:42px;border-radius:14px 14px 28px 28px;font-weight:700;font-size:20px}
-#game{display:flex;align-items:center;justify-content:space-between;height:calc(var(--u)*85);padding:0 max(22px,env(safe-area-inset-right)) calc(var(--u)*2) max(22px,env(safe-area-inset-left))}
+#game{position:relative;display:flex;align-items:center;height:calc(var(--u)*85);padding:0 max(22px,env(safe-area-inset-right)) 0 max(22px,env(safe-area-inset-left))}
 body.inverse #game{flex-direction:row-reverse}
-#left{display:flex;flex-direction:column;align-items:center;justify-content:space-between;height:100%;gap:calc(var(--u)*1)}
-#right{display:flex;align-items:center}
+#left{display:contents}
+#right{display:flex;align-items:center;margin-left:auto;align-self:flex-end;margin-bottom:calc(var(--u)*3)}
+body.inverse #right{margin-left:0;margin-right:auto}
 #dpad,#faces{display:grid;grid-template-areas:". u ." "l . r" ". d .";gap:2px}
-#dpad{--b:calc(var(--u)*11*var(--size)/100);grid-template-columns:repeat(3,var(--b));grid-template-rows:repeat(3,var(--b))}
+#dpad{position:absolute;top:calc(var(--u)*2);left:calc(env(safe-area-inset-left,0px) + var(--u)*17 - var(--u)*16.5*var(--size)/100);--b:calc(var(--u)*11*var(--size)/100);grid-template-columns:repeat(3,var(--b));grid-template-rows:repeat(3,var(--b))}
 #faces{--b:calc(var(--u)*17*var(--size)/100);grid-template-columns:repeat(3,var(--b));grid-template-rows:repeat(3,var(--b))}
 #dpad .pad,#faces .pad{pointer-events:none}
+body.inverse #dpad{left:auto;right:calc(env(safe-area-inset-right,0px) + var(--u)*17 - var(--u)*16.5*var(--size)/100)}
 .d{border-radius:12px;font-size:18px;color:var(--mut)}
 .d[data-btn=UP]{border-radius:16px 16px 6px 6px}.d[data-btn=DOWN]{border-radius:6px 6px 16px 16px}
 .d[data-btn=LEFT]{border-radius:16px 6px 6px 16px}.d[data-btn=RIGHT]{border-radius:6px 16px 16px 6px}
@@ -34,13 +36,14 @@ body.inverse #game{flex-direction:row-reverse}
 .cir.down{background:rgba(255,107,107,.3);box-shadow:0 1px 0 #0a0d12,0 0 20px rgba(255,107,107,.55)}
 .cro.down{background:rgba(110,168,255,.3);box-shadow:0 1px 0 #0a0d12,0 0 20px rgba(110,168,255,.55)}
 .squ.down{background:rgba(228,139,208,.3);box-shadow:0 1px 0 #0a0d12,0 0 20px rgba(228,139,208,.55)}
-#stickZone{position:relative;width:calc(var(--u)*40);height:calc(var(--u)*34);flex:none}
+#stickZone{position:absolute;left:calc(env(safe-area-inset-left,0px) + var(--u)*-3);bottom:calc(var(--u)*-1);width:calc(var(--u)*40);height:calc(var(--u)*34)}
+body.inverse #stickZone{left:auto;right:calc(env(safe-area-inset-right,0px) + var(--u)*-3)}
 #stick{position:absolute;left:0;top:0;width:calc(var(--u)*22*var(--ssize)/100);height:calc(var(--u)*22*var(--ssize)/100);border-radius:50%;background:radial-gradient(circle,#141a22 50%,#222b3a);border:2px solid var(--ln);opacity:.85;pointer-events:none}
 #stick.on{border-color:#52627e;opacity:1}
 #stick.ease{transition:left .12s ease-out,top .12s ease-out}
 #knob{position:absolute;left:50%;top:50%;width:38%;height:38%;margin:-19% 0 0 -19%;border-radius:50%;background:radial-gradient(circle at 35% 30%,#56657f,#2f394b);border:2px solid #5a6b88;box-shadow:0 4px 10px rgba(0,0,0,.5);will-change:transform}
 #knob.ease{transition:transform .1s ease-out}
-#center{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:calc(var(--u)*6);flex:1;min-width:0;height:100%}
+#center{position:absolute;left:50%;bottom:calc(var(--u)*3);transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:calc(var(--u)*3)}
 .pill-row{display:flex;gap:16px}
 .pill{border-radius:999px;padding:0 20px;height:calc(var(--u)*8*var(--size)/100);min-height:38px;font-size:13px;color:var(--mut)}
 #log{width:min(30vw,300px);height:calc(var(--u)*9);overflow:hidden;font:11px/1.4 ui-monospace,Menlo,Consolas,monospace;color:var(--mut);text-align:center;word-break:break-all}
