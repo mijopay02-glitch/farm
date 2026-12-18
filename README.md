@@ -1,4 +1,4 @@
-# Manette PSP web (Universal Web Gamepad)
+# MIJO GAMEPAD (manette PSP web)
 
 Une page HTML/CSS/JS sans dépendance. Elle envoie les appuis au récepteur par WebSocket.
 **La page ne peut pas simuler de touches dans PPSSPP.** Sans récepteur, rien ne bouge dans le jeu.
@@ -30,3 +30,11 @@ Un message = un objet JSON texte. Adresse : `ws://IP:8765` (port modifiable). Ch
 - Appui répété sur un bouton déjà enfoncé : ignorer.
 - **Relâcher toutes les touches** à la fermeture du socket, sur `RELEASE_ALL`, ou si aucun message (PING compris) n’arrive depuis 3 secondes.
 - La page n’envoie `PRESS`/`RELEASE` que lors d’un vrai changement d’état.
+
+## Joystick (version améliorée)
+- **Joystick flottant** (réglable) : l’anneau apparaît là où le pouce se pose, la course est donc la même dans les quatre directions.
+- La valeur 100 % est atteinte après un déplacement de 31 % du diamètre de l’anneau, et le bouton suit le doigt 1:1.
+- Calcul radial (zone morte puis sensibilité sur la longueur du vecteur) : aucune direction n’est favorisée, diagonales comprises.
+- Envoi immédiat à chaque mouvement, au plus tous les 8 ms (environ 125 messages par seconde), `0,0` envoyé dès que le doigt se lève.
+- Croix directionnelle à diagonales ; le doigt peut glisser d’un bouton ○✕□△ à l’autre.
+- Réglages enregistrés dans le navigateur (`localStorage`). Le protocole ci-dessus est inchangé.
